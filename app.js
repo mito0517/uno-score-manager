@@ -121,6 +121,29 @@ function recordRound(scoresMap) {
   return { finished: false };
 }
 
+function editRound(roundIndex, scoresMap) {
+  const game = state.currentGame;
+  if (!game) throw new Error('進行中のゲームがありません');
+  if (!Number.isInteger(roundIndex) ||
+      roundIndex < 0 || roundIndex >= game.rounds.length) {
+    throw new Error('対象のラウンドが見つかりません');
+  }
+  const scores = {};
+  for (const pid of game.playerIds) {
+    const v = scoresMap[pid];
+    if (!Number.isFinite(v)) {
+      throw new Error('すべてのプレイヤーの点数を数値で入力してください');
+    }
+    scores[pid] = v;
+  }
+  game.rounds[roundIndex] = {
+    ...game.rounds[roundIndex],
+    scores,
+    editedAt: new Date().toISOString(),
+  };
+  persist();
+}
+
 function abandonGame() {
   state.currentGame = null;
   persist();
@@ -621,12 +644,30 @@ function renderNewGame() {
 }
 
 // ----- Play -----
+function detectWinnerPid(round, playerIds) {
+  let bestPid = playerIds[0];
+  let bestScore = -Infinity;
+  for (const pid of playerIds) {
+    const s = Number(round.scores[pid]);
+    if (Number.isFinite(s) && s > bestScore) {
+      bestScore = s;
+      bestPid = pid;
+    }
+  }
+  return bestPid;
+}
+
 function renderPlay() {
   const game = state.currentGame;
   if (!game) {
     navigate('home');
     return;
   }
+  const rawIdx = viewParams.editingRoundIndex;
+  const editingIdx =
+    Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < game.rounds.length
+      ? rawIdx : null;
+
   const totals = totalsForGame(game);
   const completed = game.rounds.length;
   const nextRoundNum = completed + 1;
@@ -656,49 +697,100 @@ function renderPlay() {
   html += `</tbody></table></div>`;
 
   if (game.rounds.length > 0) {
-    html += `<div class="card"><h3>これまでのラウンド</h3>${roundsTable(game)}</div>`;
+    html += `<div class="card"><h3>これまでのラウンド</h3>${
+      roundsTable(game, { editable: editingIdx === null })
+    }</div>`;
   }
 
-  html += `
-    <div class="card">
-      <h3>ラウンド ${nextRoundNum} の点数を入力</h3>
-      <div class="rule-hint">
-        勝者を1人選択し、負けた人の点数（0以下）を入力してください。<br>
-        勝者の点数は自動計算されます（1ラウンド合計は0点）。
-      </div>
-      <form id="round-form">
-        <table>
-          <thead><tr><th class="center">勝者</th><th>プレイヤー</th><th>点数</th></tr></thead>
-          <tbody>
-  `;
-  for (let i = 0; i < game.playerIds.length; i++) {
-    const pid = game.playerIds[i];
-    html += `<tr data-row="${pid}">
-      <td class="center">
-        <input type="radio" name="winner" value="${pid}" ${i === 0 ? 'checked' : ''}>
-      </td>
-      <td>${esc(playerName(pid))}</td>
-      <td><input type="number" class="score-input" data-pid="${pid}"
-        step="any" max="0" inputmode="numeric" value="0"></td>
-    </tr>`;
-  }
-  html += `
-          </tbody>
-        </table>
-        <div class="row" style="margin-top: 1rem;">
-          <button class="primary" type="submit">
-            ${isFinalRound ? '記録して結果へ' : '次のラウンドへ'}
-          </button>
-          <button class="danger" type="button" id="abandon-btn">ゲームを中断</button>
+  if (editingIdx !== null) {
+    const round = game.rounds[editingIdx];
+    const winnerPid = detectWinnerPid(round, game.playerIds);
+    html += `
+      <div class="card">
+        <h3>ラウンド ${round.roundNumber} の点数を修正</h3>
+        <div class="rule-hint">
+          勝者を1人選択し、負けた人の失点（0以上）を入力してください。<br>
+          勝者の点数は自動計算されます（1ラウンド合計は0点）。
         </div>
-        <div class="error" id="round-error"></div>
-      </form>
-    </div>
-  `;
+        <form id="round-form">
+          <table>
+            <thead><tr><th class="center">勝者</th><th>プレイヤー</th><th>失点</th></tr></thead>
+            <tbody>
+    `;
+    for (const pid of game.playerIds) {
+      const isWinner = pid === winnerPid;
+      const stored = Number(round.scores[pid]);
+      const initial = isWinner ? 0 : Math.abs(Number.isFinite(stored) ? stored : 0);
+      html += `<tr data-row="${pid}">
+        <td class="center">
+          <input type="radio" name="winner" value="${pid}" ${isWinner ? 'checked' : ''}>
+        </td>
+        <td>${esc(playerName(pid))}</td>
+        <td><input type="number" class="score-input" data-pid="${pid}"
+          step="any" min="0" inputmode="numeric" value="${initial}"></td>
+      </tr>`;
+    }
+    html += `
+            </tbody>
+          </table>
+          <div class="row" style="margin-top: 1rem;">
+            <button class="primary" type="submit">修正を保存</button>
+            <button class="secondary" type="button" id="cancel-edit-btn">キャンセル</button>
+          </div>
+          <div class="error" id="round-error"></div>
+        </form>
+      </div>
+    `;
+  } else {
+    html += `
+      <div class="card">
+        <h3>ラウンド ${nextRoundNum} の点数を入力</h3>
+        <div class="rule-hint">
+          勝者を1人選択し、負けた人の失点（0以上）を入力してください。<br>
+          勝者の点数は自動計算されます（1ラウンド合計は0点）。
+        </div>
+        <form id="round-form">
+          <table>
+            <thead><tr><th class="center">勝者</th><th>プレイヤー</th><th>失点</th></tr></thead>
+            <tbody>
+    `;
+    for (let i = 0; i < game.playerIds.length; i++) {
+      const pid = game.playerIds[i];
+      html += `<tr data-row="${pid}">
+        <td class="center">
+          <input type="radio" name="winner" value="${pid}" ${i === 0 ? 'checked' : ''}>
+        </td>
+        <td>${esc(playerName(pid))}</td>
+        <td><input type="number" class="score-input" data-pid="${pid}"
+          step="any" min="0" inputmode="numeric" value="0"></td>
+      </tr>`;
+    }
+    html += `
+            </tbody>
+          </table>
+          <div class="row" style="margin-top: 1rem;">
+            <button class="primary" type="submit">
+              ${isFinalRound ? '記録して結果へ' : '次のラウンドへ'}
+            </button>
+            <button class="danger" type="button" id="abandon-btn">ゲームを中断</button>
+          </div>
+          <div class="error" id="round-error"></div>
+        </form>
+      </div>
+    `;
+  }
   appEl.innerHTML = html;
 
-  setupRoundForm(game);
-  appEl.querySelector('#abandon-btn').addEventListener('click', () => {
+  setupRoundForm(game, { editingIndex: editingIdx });
+  appEl.querySelectorAll('[data-edit-round]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      navigate('play', { editingRoundIndex: Number(btn.dataset.editRound) });
+    });
+  });
+  appEl.querySelector('#cancel-edit-btn')?.addEventListener('click', () => {
+    navigate('play');
+  });
+  appEl.querySelector('#abandon-btn')?.addEventListener('click', () => {
     if (confirm('ゲームを中断して破棄しますか？\n途中までの記録は履歴に残りません。')) {
       abandonGame();
       navigate('home');
@@ -707,7 +799,8 @@ function renderPlay() {
   appEl.querySelector('#big-score-btn').addEventListener('click', showBigScoreOverlay);
 }
 
-function setupRoundForm(game) {
+function setupRoundForm(game, opts = {}) {
+  const editingIdx = Number.isInteger(opts.editingIndex) ? opts.editingIndex : null;
   const form = appEl.querySelector('#round-form');
   const radios = Array.from(form.querySelectorAll('input[name="winner"]'));
   const inputs = {};
@@ -728,10 +821,10 @@ function setupRoundForm(game) {
       if (!Number.isFinite(v)) { valid = false; break; }
       sum += v;
     }
-    inputs[winnerPid].value = valid ? String(-sum) : '';
+    inputs[winnerPid].value = valid ? String(sum) : '';
   }
 
-  let prevWinner = null;
+  let prevWinner = getWinner();
   function applyWinner() {
     const winnerPid = getWinner();
     if (prevWinner && prevWinner !== winnerPid && inputs[prevWinner]) {
@@ -772,24 +865,29 @@ function setupRoundForm(game) {
       const raw = inputs[pid].value.trim();
       const v = raw === '' ? NaN : Number(raw);
       if (!Number.isFinite(v)) {
-        errEl.textContent = `${playerName(pid)} の点数を数値で入力してください`;
+        errEl.textContent = `${playerName(pid)} の失点を数値で入力してください`;
         return;
       }
-      if (v > 0) {
-        errEl.textContent = `${playerName(pid)} の点数は 0 以下にしてください`;
+      if (v < 0) {
+        errEl.textContent = `${playerName(pid)} の失点は 0 以上にしてください`;
         return;
       }
-      map[pid] = v;
+      map[pid] = -v;
       loserSum += v;
     }
-    map[winnerPid] = -loserSum;
+    map[winnerPid] = loserSum;
 
     try {
-      const result = recordRound(map);
-      if (result.finished) {
-        navigate('result', { gameId: result.game.id });
+      if (editingIdx !== null) {
+        editRound(editingIdx, map);
+        navigate('play');
       } else {
-        render();
+        const result = recordRound(map);
+        if (result.finished) {
+          navigate('result', { gameId: result.game.id });
+        } else {
+          render();
+        }
       }
     } catch (err) {
       errEl.textContent = err.message;
@@ -884,19 +982,24 @@ function renderResult() {
   appEl.querySelector('#hist-btn').addEventListener('click', () => navigate('history'));
 }
 
-function roundsTable(game) {
+function roundsTable(game, { editable = false } = {}) {
   const totals = totalsForGame(game);
   let html = `<table>
     <thead><tr><th>R</th>
       ${game.playerIds.map(pid => `<th>${esc(playerName(pid))}</th>`).join('')}
+      ${editable ? '<th></th>' : ''}
     </tr></thead><tbody>`;
-  for (const r of game.rounds) {
+  for (let i = 0; i < game.rounds.length; i++) {
+    const r = game.rounds[i];
     html += `<tr><td>${r.roundNumber}</td>${
       game.playerIds.map(pid => `<td>${r.scores[pid] ?? ''}</td>`).join('')
-    }</tr>`;
+    }${editable
+      ? `<td><button class="secondary" data-edit-round="${i}" type="button">修正</button></td>`
+      : ''}</tr>`;
   }
   html += `<tr class="totals-row"><td>合計</td>
     ${game.playerIds.map(pid => `<td>${totals[pid]}</td>`).join('')}
+    ${editable ? '<td></td>' : ''}
   </tr></tbody></table>`;
   return html;
 }
